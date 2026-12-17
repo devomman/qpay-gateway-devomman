@@ -1,0 +1,42 @@
+name: PHP syntax
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: php -l (PHP ${{ matrix.php }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['7.4', '8.1', '8.2', '8.3', '8.4']
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+
+      - name: Lint PHP files
+        run: |
+          set -eu
+          status=0
+          found=0
+          while IFS= read -r -d '' file; do
+            found=1
+            php -l "$file" || status=1
+          done < <(find . -name '*.php' -print0)
+          if [ "$found" -ne 1 ]; then
+            echo "No PHP files found." >&2
+            exit 1
+          fi
+          exit "$status"
