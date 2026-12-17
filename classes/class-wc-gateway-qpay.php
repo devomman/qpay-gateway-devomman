@@ -1,4 +1,8 @@
 <?php
+if ( ! defined( 'ABSPATH' ) ) {
+	exit; // Exit if accessed directly.
+}
+
 /**
  * Qpay Payment Gateway by Devomman
  *
@@ -135,9 +139,12 @@ class WC_Gateway_Qpay extends WC_Payment_Gateway {
 										),
 							'secret_key' => array(
 											'title' => __( 'Secret Key', 'woocommerce-gateway-qpay' ),
-											'type' => 'text',
-											'description' => __( 'This is the secret key, received from Qpay.', 'woocommerce-gateway-qpay' ),
-											'default' => ''
+											'type' => 'password',
+											'description' => __( 'Secret key from Qpay. The payment form posts this key to Qpay, so use HTTPS and limit access to wp-admin.', 'woocommerce-gateway-qpay' ),
+											'default' => '',
+											'custom_attributes' => array(
+												'autocomplete' => 'off',
+											),
 										)
 
 							);
@@ -192,125 +199,122 @@ class WC_Gateway_Qpay extends WC_Payment_Gateway {
 	 */
 	public function admin_options() {
 		// Make sure to empty the log file if not in test mode.
-		if ( $this->settings['testmode'] != 'yes' ) {
+		if ( 'yes' !== $this->get_option( 'testmode' ) ) {
 			$this->log( '' );
 			$this->log( '', true );
 		}
 
-    	?>
-    	<h3><?php _e( 'Qpay', 'woocommerce-gateway-qpay' ); ?></h3>
-    	<p><?php printf( __( 'Qpay works by sending the user to %sQpay%s to enter their payment information.', 'woocommerce-gateway-qpay' ), '<a href="https://qpayi.com/">', '</a>' ); ?></p>
-        <table class="form-table"><?php
-			// Generate the HTML For the settings form.
-    		$this->generate_settings_html();
-    		?></table>
-
-    	<?php
-    } // End admin_options()
+		?>
+		<h3><?php esc_html_e( 'Qpay', 'woocommerce-gateway-qpay' ); ?></h3>
+		<p><?php
+			echo wp_kses(
+				sprintf(
+					__( 'Qpay works by sending the user to %sQpay%s to enter their payment information.', 'woocommerce-gateway-qpay' ),
+					'<a href="https://qpayi.com/">',
+					'</a>'
+				),
+				array(
+					'a' => array(
+						'href' => array(),
+					),
+				)
+			);
+		?></p>
+		<table class="form-table">
+			<?php $this->generate_settings_html(); ?>
+		</table>
+		<?php
+	} // End admin_options()
 
     /**
 	 * There are no payment fields for Qpay, but we want to show the description if set.
 	 *
 	 * @since 1.0.0
 	 */
-    function payment_fields() {
-    	if ( isset( $this->settings['description'] ) && ( '' != $this->settings['description'] ) ) {
-    		echo wpautop( wptexturize( $this->settings['description'] ) );
-    	}
-    } // End payment_fields()
+	function payment_fields() {
+		$description = $this->get_option( 'description' );
+		if ( ! is_string( $description ) || '' === $description ) {
+			return;
+		}
+
+		echo wp_kses_post( wpautop( wptexturize( $description ) ) );
+	} // End payment_fields()
 
 	/**
 	 * Generate the Qpay button link.
 	 *
 	 * @since 1.0.0
 	 */
-    public function generate_qpay_form( $order_id ) {
+	public function generate_qpay_form( $order_id ) {
+		$order = wc_get_order( $order_id );
 
-		global $woocommerce;
-
-		$order = new WC_Order( $order_id );
-
-		// Added By Omman for First Name and Last Name
-		$customerName = $order->get_billing_first_name() . ' ' . $order->get_billing_last_name() ; 
-
-		$shipping_name = explode(' ', $order->shipping_method);
-		// Construct variables for post
-	    $this->data_to_send = array(
-	        // Merchant details
-	        'gatewayId' => $this->settings['gateway_id'],
-	        'secretKey' => $this->settings['secret_key'],
-            'referenceId' => $order->order_key,
-//	        'returnUrl' => $this->get_return_url( $order ),
-            'returnUrl' => $this->response_url . '&orderId=' . $order->id,
-	        //'notify_url' => $this->response_url,
-
-			// Billing details
-            'action' => 'capture',
-			// Added by devomman $customerName
-			'name' => $customerName, 
-			'phone' => $order->billing_phone,
-			'email' => $order->billing_email,
-            'address' => $order->billing_zone_no,
-            // 'state' => $order->billing_street_no,
-            'city' => $order->billing_building_no,
-            'country' => $order->billing_country,
-
-            'mode' => 'LIVE',
-            'currency' => 'QAR',
-	        'amount' => $order->order_total,
-        	'custom_str1' => $order->order_key,
-        	// 'custom_str2' => 'WooCommerce/' . $woocommerce->version . '; ' . get_site_url(),
-        	'custom_str3' => $order->id,
-	    	'description' => sprintf( __( 'New order from %s', 'woocommerce-gateway-qpay' ), get_bloginfo( 'name' ) )
-	    
-
-	   	);
-
-
-
-		$qpay_args_array = array();
-
-		foreach ($this->data_to_send as $key => $value) {
-			$qpay_args_array[] = '<input type="hidden" name="'.$key.'" value="'.$value.'" />';
+		if ( ! $order ) {
+			return '<p>' . esc_html__( 'Unable to prepare the Qpay payment form for this order.', 'woocommerce-gateway-qpay' ) . '</p>';
 		}
 
+		$customer_name = trim( $order->get_billing_first_name() . ' ' . $order->get_billing_last_name() );
+		$zone_no       = $order->get_meta( '_billing_zone_no' );
+		if ( ! is_scalar( $zone_no ) || '' === (string) $zone_no ) {
+			$zone_no = $order->get_meta( 'billing_zone_no' );
+		}
+		$building_no = $order->get_meta( '_billing_building_no' );
+		if ( ! is_scalar( $building_no ) || '' === (string) $building_no ) {
+			$building_no = $order->get_meta( 'billing_building_no' );
+		}
 
+		$address = ( is_scalar( $zone_no ) && '' !== (string) $zone_no ) ? (string) $zone_no : $order->get_billing_address_1();
+		$city    = ( is_scalar( $building_no ) && '' !== (string) $building_no ) ? (string) $building_no : $order->get_billing_city();
+		$amount  = function_exists( 'wc_format_decimal' ) ? wc_format_decimal( $order->get_total(), 2 ) : $order->get_total();
 
-		return '<form action="' . $this->url . '" method="post" id="qpay_payment_form">
-				' . implode('', $qpay_args_array) . '
-				
-				<input type="submit" class="button-alt" id="submit_qpay_payment_form" value="' . __( 'Pay via Card', 'woocommerce-gateway-qpay' ) . '" /> <br> 
-				<a class="button cancel" id="cancel_qpay_payment_form" href="' . $order->get_cancel_order_url() . '">' . __( 'Cancel order &amp; restore cart', 'woocommerce-gateway-qpay' ) . '</a>
-				
-				<script type="text/javascript">
-					jQuery(function(){
-						jQuery("body").block(
-							{
-								message: "<img src=\"' .esc_url( $woocommerce->plugin_url() ). '/assets/images/ajax-loader.gif\" alt=\"Redirecting...\" />' . __( 'Thank you for your order. We are now redirecting you to Qpay to make payment.', 'woocommerce-gateway-qpay' ) . '",
-								overlayCSS:
-								{
-									background: "#fff",
-									opacity: 0.6
-								},
-								css: {
-							        padding:        20,
-							        textAlign:      "center",
-							        color:          "#555",
-							        border:         "3px solid #aaa",
-							        backgroundColor:"#fff",
-							        cursor:         "wait"
-							    }
-							});
-						jQuery( "#submit_qpay_payment_form" ).click();
-					});
-				</script>
-			</form>';
+		// secretKey is part of the Qpay hosted-form request. Every value is escaped before it is printed.
+		$this->data_to_send = array(
+			'gatewayId'   => $this->get_option( 'gateway_id' ),
+			'secretKey'   => $this->get_option( 'secret_key' ),
+			'referenceId' => $order->get_order_key(),
+			'returnUrl'   => add_query_arg( 'orderId', $order->get_id(), $this->response_url ),
+			'action'      => 'capture',
+			'name'        => $customer_name,
+			'phone'       => $order->get_billing_phone(),
+			'email'       => $order->get_billing_email(),
+			'address'     => $address,
+			'city'        => $city,
+			'country'     => $order->get_billing_country(),
+			'mode'        => 'LIVE',
+			'currency'    => $order->get_currency(),
+			'amount'      => $amount,
+			'custom_str1' => $order->get_order_key(),
+			'custom_str3' => $order->get_id(),
+			'description' => sprintf(
+				__( 'New order from %s', 'woocommerce-gateway-qpay' ),
+				get_bloginfo( 'name' )
+			),
+		);
 
+		$fields = '';
+		foreach ( $this->data_to_send as $key => $value ) {
+			if ( is_array( $value ) ) {
+				$value = '';
+			}
+			$value   = str_replace( array( "\r", "\n" ), ' ', (string) $value );
+			$fields .= '<input type="hidden" name="' . esc_attr( $key ) . '" value="' . esc_attr( $value ) . '" />';
+		}
 
+		$loader_url = plugins_url( 'assets/images/ajax-loader.gif', dirname( __DIR__ ) . '/gateway-qpay.php' );
+		$overlay    = '<img src="' . esc_url( $loader_url ) . '" alt="' . esc_attr__( 'Redirecting...', 'woocommerce-gateway-qpay' ) . '" />' . esc_html__( 'Thank you for your order. We are now redirecting you to Qpay to make payment.', 'woocommerce-gateway-qpay' );
+		$overlay_js = wp_json_encode( $overlay );
+		if ( ! is_string( $overlay_js ) ) {
+			$overlay_js = '""';
+		}
 
+		$html  = '<form action="' . esc_url( $this->url ) . '" method="post" id="qpay_payment_form">';
+		$html .= $fields;
+		$html .= '<input type="submit" class="button-alt" id="submit_qpay_payment_form" value="' . esc_attr__( 'Pay via Card', 'woocommerce-gateway-qpay' ) . '" /> <br />';
+		$html .= '<a class="button cancel" id="cancel_qpay_payment_form" href="' . esc_url( $order->get_cancel_order_url() ) . '">' . esc_html__( 'Cancel order & restore cart', 'woocommerce-gateway-qpay' ) . '</a>';
+		$html .= '<script type="text/javascript">';
+		$html .= 'jQuery(function(){jQuery("body").block({message:' . $overlay_js . ',overlayCSS:{background:"#fff",opacity:0.6},css:{padding:20,textAlign:"center",color:"#555",border:"3px solid #aaa",backgroundColor:"#fff",cursor:"wait"}});jQuery("#submit_qpay_payment_form").trigger("click");});';
+		$html .= '</script></form>';
 
-
-
+		return $html;
 	} // End generate_qpay_form()
 
 	/**
@@ -319,14 +323,21 @@ class WC_Gateway_Qpay extends WC_Payment_Gateway {
 	 * @since 1.0.0
 	 */
 	function process_payment( $order_id ) {
+		$order = wc_get_order( $order_id );
 
-		$order = new WC_Order( $order_id );
+		if ( ! $order ) {
+			if ( function_exists( 'wc_add_notice' ) ) {
+				wc_add_notice( __( 'Unable to start the Qpay payment. Please try again.', 'woocommerce-gateway-qpay' ), 'error' );
+			}
+			return array(
+				'result' => 'failure',
+			);
+		}
 
 		return array(
-			'result' 	=> 'success',
-			'redirect'	=> $order->get_checkout_payment_url( true )
+			'result'   => 'success',
+			'redirect' => $order->get_checkout_payment_url( true ),
 		);
-
 	}
 
 	/**
@@ -337,8 +348,9 @@ class WC_Gateway_Qpay extends WC_Payment_Gateway {
 	 * @since 1.0.0
 	 */
 	function receipt_page( $order ) {
-		echo '<p id="thank-qpay-p">' . __( 'Thank you for your order, please click the button below to Pay via Card.', 'woocommerce-gateway-qpay' ) . '</p>';
+		echo '<p id="thank-qpay-p">' . esc_html__( 'Thank you for your order, please click the button below to Pay via Card.', 'woocommerce-gateway-qpay' ) . '</p>';
 
+		// generate_qpay_form() escapes its own markup.
 		echo $this->generate_qpay_form( $order );
 	} // End receipt_page()
 
@@ -490,8 +502,36 @@ class WC_Gateway_Qpay extends WC_Payment_Gateway {
 	 * @since 1.0.0
 	 */
 	function check_itn_response() {
-		$_POST = stripslashes_deep( $_GET );
-        do_action( 'valid-qpay-standard-itn-request', $_POST );
+		$merged = array();
+
+		// Qpay returns the customer here. An external gateway redirect has no WordPress nonce.
+		if ( ! empty( $_GET ) && is_array( $_GET ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			$merged = $_GET;
+		}
+
+		// Keep $_POST intact. A posted notification has to be read as well as the query string.
+		if ( ! empty( $_POST ) && is_array( $_POST ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
+			$merged = array_merge( $merged, $_POST );
+		}
+
+		$posted = array();
+
+		foreach ( $merged as $key => $value ) {
+			if ( ! is_string( $key ) || ! is_scalar( $value ) ) {
+				continue;
+			}
+
+			$clean_value = wp_unslash( (string) $value );
+			if ( function_exists( 'wc_clean' ) ) {
+				$clean_value = wc_clean( $clean_value );
+			} else {
+				$clean_value = sanitize_text_field( $clean_value );
+			}
+
+			$posted[ wp_unslash( $key ) ] = $clean_value;
+		}
+
+		do_action( 'valid-qpay-standard-itn-request', $posted );
 	} // End check_itn_response()
 
 	/**
@@ -500,40 +540,134 @@ class WC_Gateway_Qpay extends WC_Payment_Gateway {
 	 * @since 1.0.0
 	 */
 	function successful_request( $posted ) {
-		if ( ! isset( $posted['referenceId'] )  ) { return false; }
+		if ( ! is_array( $posted ) || ! isset( $posted['referenceId'], $posted['orderId'] ) || '' === (string) $posted['referenceId'] ) {
+			return false;
+		}
 
-		$order_id = (int) $posted['orderId'];
-		$order_key = esc_attr( $posted['referenceId'] );
-		$order = new WC_Order( $order_id );
+		$order_id  = absint( $posted['orderId'] );
+		$reference = (string) $posted['referenceId'];
+		$order     = wc_get_order( $order_id );
 
-		if ( $order->order_key !== $order_key ) { exit; }
+		if ( ! $order ) {
+			return false;
+		}
 
-		if ( $order->status !== 'completed' ) {
-			// We are here so lets check status and do actions
-			switch ( strtolower( $posted['status'] ) ) {
-				case 'success' :
-					// Payment completed
-					$order->add_order_note( __( 'Qpay ITN payment completed', 'woocommerce-gateway-qpay' ) );
+		$order_key = (string) $order->get_order_key();
+		if ( '' === $order_key || ! hash_equals( $order_key, $reference ) ) {
+			$order->add_order_note( __( 'Qpay return rejected because the order reference did not match.', 'woocommerce-gateway-qpay' ) );
+			if ( function_exists( 'wc_add_notice' ) ) {
+				wc_add_notice( __( 'Qpay could not verify this payment return.', 'woocommerce-gateway-qpay' ), 'error' );
+			}
+			$this->qpay_redirect( function_exists( 'wc_get_checkout_url' ) ? wc_get_checkout_url() : home_url( '/' ) );
+		}
+
+		if ( $order->get_payment_method() !== $this->id ) {
+			$order->add_order_note( __( 'Qpay return ignored because this order does not use Qpay.', 'woocommerce-gateway-qpay' ) );
+			$this->qpay_redirect( $this->get_return_url( $order ) );
+		}
+
+		// Do not take a paid, cancelled, or refunded order backwards from this browser return.
+		if ( $order->has_status( array( 'processing', 'completed', 'cancelled', 'refunded', 'trash' ) ) ) {
+			$this->qpay_redirect( $this->get_return_url( $order ) );
+		}
+
+		$status = '';
+		if ( isset( $posted['status'] ) && is_scalar( $posted['status'] ) ) {
+			$status = strtolower( (string) $posted['status'] );
+		}
+		$status = preg_replace( '/[^a-z0-9_-]/', '', $status );
+		if ( ! is_string( $status ) ) {
+			$status = '';
+		}
+
+		$amount_differs = false;
+		if ( isset( $posted['amount'] ) && is_scalar( $posted['amount'] ) ) {
+			$raw_amount = str_replace( ',', '', (string) $posted['amount'] );
+			if ( is_numeric( $raw_amount ) ) {
+				$amount_differs = abs( (float) $raw_amount - (float) $order->get_total() ) > 0.01;
+			}
+		}
+
+		if ( 'success' === $status && $amount_differs ) {
+			$order->update_status( 'on-hold', __( 'Qpay reported an amount that does not match this order. Payment was not completed.', 'woocommerce-gateway-qpay' ) );
+			$this->qpay_redirect( $this->get_return_url( $order ) );
+		}
+
+		switch ( $status ) {
+			case 'success':
+				$order->add_order_note( __( 'Qpay ITN payment completed', 'woocommerce-gateway-qpay' ) );
+				$transaction_id = $this->qpay_transaction_id( $posted );
+				if ( '' === $transaction_id ) {
 					$order->payment_complete();
+				} else {
+					$order->payment_complete( $transaction_id );
+				}
 				break;
-				case 'denied' :
-				case 'expired' :
-				case 'failure' :
-				case 'voided' :
-					// Failed order
-					$order->update_status( 'failed', sprintf(__('Payment %s via Qpay ITN.', 'woocommerce-gateway-qpay' ), strtolower( sanitize_text_field( $posted['payment_status'] ) ) ) );
+			case 'denied':
+			case 'expired':
+			case 'failure':
+			case 'voided':
+				$order->update_status(
+					'failed',
+					sprintf(
+						/* translators: %s: payment status returned by Qpay. */
+						__( 'Payment %s via Qpay ITN.', 'woocommerce-gateway-qpay' ),
+						$status
+					)
+				);
 				break;
-				default:
-					// Hold order
-					$order->update_status( 'on-hold', sprintf(__('Payment %s via Qpay ITN.', 'woocommerce-gateway-qpay' ), strtolower( sanitize_text_field( $posted['payment_status'] ) ) ) );
+			default:
+				if ( '' === $status ) {
+					$order->add_order_note( __( 'Qpay returned without a payment status. The order was left unchanged.', 'woocommerce-gateway-qpay' ) );
+				} else {
+					$order->update_status(
+						'on-hold',
+						sprintf(
+							/* translators: %s: payment status returned by Qpay. */
+							__( 'Payment %s via Qpay ITN.', 'woocommerce-gateway-qpay' ),
+							$status
+						)
+					);
+				}
 				break;
-			} // End SWITCH Statement
+		}
 
-			wp_redirect( $this->get_return_url( $order ) );
-			exit;
-		} // End IF Statement
+		$this->qpay_redirect( $this->get_return_url( $order ) );
+	}
 
+	/**
+	 * Send the customer somewhere on this site and stop the return request.
+	 *
+	 * @param string $url Destination.
+	 * @return void
+	 */
+	public function qpay_redirect( $url ) {
+		wp_safe_redirect( $url );
+		echo '<p><a href="' . esc_url( $url ) . '">' . esc_html__( 'Continue', 'woocommerce-gateway-qpay' ) . '</a></p>';
 		exit;
+	}
+
+	/**
+	 * Read a gateway transaction id from the return, when Qpay sent one.
+	 *
+	 * @param array $posted Sanitized return fields.
+	 * @return string
+	 */
+	public function qpay_transaction_id( $posted ) {
+		$keys = array( 'transactionId', 'transaction_id', 'paymentId', 'payment_id', 'pf_payment_id' );
+
+		foreach ( $keys as $key ) {
+			if ( empty( $posted[ $key ] ) || ! is_scalar( $posted[ $key ] ) ) {
+				continue;
+			}
+
+			$transaction_id = sanitize_text_field( (string) $posted[ $key ] );
+			if ( '' !== $transaction_id && strlen( $transaction_id ) <= 100 ) {
+				return $transaction_id;
+			}
+		}
+
+		return '';
 	}
 
 	/**
