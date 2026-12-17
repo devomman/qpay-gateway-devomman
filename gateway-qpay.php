@@ -6,6 +6,11 @@
  * Author: Devomman
  * Author URI: https://github.com/omman/
  * Version: 1.2.9
+ * Requires at least: 4.7
+ * Requires PHP: 7.0
+ * Requires Plugins: woocommerce
+ * WC requires at least: 3.0
+ * WC tested up to: 9.4
  *
  * Copyright (c) 2015 WooThemes
  *
@@ -23,25 +28,58 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-if ( ! defined( 'ABSPATH' ) ) exit; // Exit if accessed directly
+if ( ! defined( 'ABSPATH' ) ) {
+	exit; // Exit if accessed directly.
+}
 
-
-load_plugin_textdomain( 'woocommerce-gateway-qpay', false, trailingslashit( dirname( plugin_basename( __FILE__ ) ) ) );
-
+add_action( 'before_woocommerce_init', 'woocommerce_qpay_declare_feature_compatibility' );
 add_action( 'plugins_loaded', 'woocommerce_qpay_init', 0 );
+add_action( 'init', 'woocommerce_qpay_load_textdomain', 0 );
+
+/**
+ * Load translations after WordPress has set the locale.
+ *
+ * WordPress 6.7 warns when load_plugin_textdomain() runs before init.
+ *
+ * @return void
+ */
+function woocommerce_qpay_load_textdomain() {
+	load_plugin_textdomain( 'woocommerce-gateway-qpay', false, trailingslashit( dirname( plugin_basename( __FILE__ ) ) ) );
+}
+
+/**
+ * Tell WooCommerce which features this gateway supports.
+ *
+ * Orders are read through WC_Order, which works with High-Performance Order
+ * Storage. Checkout blocks are not supported: payment is posted from the
+ * classic receipt page.
+ *
+ * @return void
+ */
+function woocommerce_qpay_declare_feature_compatibility() {
+	if ( ! class_exists( '\Automattic\WooCommerce\Utilities\FeaturesUtil' ) ) {
+		return;
+	}
+
+	\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', __FILE__, true );
+	\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'cart_checkout_blocks', __FILE__, false );
+}
 
 /**
  * Initialize the gateway.
  *
  * @since 1.0.0
+ * @return void
  */
 function woocommerce_qpay_init() {
 
-	if ( ! class_exists( 'WC_Payment_Gateway' ) ) return;
+	if ( ! class_exists( 'WC_Payment_Gateway' ) ) {
+		return;
+	}
 
-	require_once( plugin_basename( 'classes/class-wc-gateway-qpay.php' ) );
+	require_once plugin_dir_path( __FILE__ ) . 'classes/class-wc-gateway-qpay.php';
 
-	add_filter('woocommerce_payment_gateways', 'woocommerce_qpay_add_gateway' );
+	add_filter( 'woocommerce_payment_gateways', 'woocommerce_qpay_add_gateway' );
 
 } // End woocommerce_qpay_init()
 
@@ -49,6 +87,8 @@ function woocommerce_qpay_init() {
  * Add the gateway to WooCommerce
  *
  * @since 1.0.0
+ * @param array $methods Payment gateway class names.
+ * @return array
  */
 function woocommerce_qpay_add_gateway( $methods ) {
 	$methods[] = 'WC_Gateway_Qpay';
