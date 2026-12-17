@@ -39,7 +39,6 @@ class WC_Gateway_Qpay extends WC_Payment_Gateway {
 	public $version = '1.2.9';
 
 	public function __construct() {
-        global $woocommerce;
         $this->id			= 'qpay';
         $this->method_title = __( 'Qpay', 'woocommerce-gateway-qpay' );
         // Added by Omman
@@ -63,14 +62,14 @@ class WC_Gateway_Qpay extends WC_Payment_Gateway {
 //		$this->setup_constants();
 
 		// Setup default merchant data.
-		$this->gateway_id = $this->settings['gateway_id'];
-		$this->secret_key = $this->settings['secret_key'];
-		$this->url = 'https://qpayi.com:9100/api/gateway/v1.0';
-		$this->title = $this->settings['title'];
-		
+		$this->gateway_id = $this->get_option( 'gateway_id' );
+		$this->secret_key = $this->get_option( 'secret_key' );
+		$this->url        = 'https://qpayi.com:9100/api/gateway/v1.0';
+		$this->title      = $this->get_option( 'title' );
+		$this->protect_legacy_log_directory();
 
 		// Setup the test data, if in test mode.
-		if ( $this->settings['testmode'] == 'yes' ) {
+		if ( 'yes' === $this->get_option( 'testmode' ) ) {
 			$this->url = 'https://demomerchant.qpayi.com:9100/api/gateway/v1.0';
 		}
 
@@ -87,9 +86,15 @@ class WC_Gateway_Qpay extends WC_Payment_Gateway {
 
 		add_action( 'woocommerce_receipt_qpay', array( $this, 'receipt_page' ) );
 
+		$store_currency = function_exists( 'get_woocommerce_currency' ) ? get_woocommerce_currency() : (string) get_option( 'woocommerce_currency' );
+		if ( is_admin() && 'yes' === $this->get_option( 'enabled' ) && ! in_array( $store_currency, $this->available_currencies, true ) ) {
+			add_action( 'admin_notices', array( $this, 'unsupported_currency_notice' ) );
+		}
+
 		// Check if the base currency supports this gateway.
-		if ( ! $this->is_valid_for_use() )
+		if ( ! $this->is_valid_for_use() ) {
 			$this->enabled = false;
+		}
     }
 
 	/**
@@ -151,14 +156,13 @@ class WC_Gateway_Qpay extends WC_Payment_Gateway {
 	 * @since 1.0.0
 	 */
 	function plugin_url() {
-		if( isset( $this->plugin_url ) )
+		if ( isset( $this->plugin_url ) && '' !== $this->plugin_url ) {
 			return $this->plugin_url;
-
-		if ( is_ssl() ) {
-			return $this->plugin_url = str_replace( 'http://', 'https://', WP_PLUGIN_URL ) . "/" . plugin_basename( dirname( dirname( __FILE__ ) ) );
-		} else {
-			return $this->plugin_url = WP_PLUGIN_URL . "/" . plugin_basename( dirname( dirname( __FILE__ ) ) );
 		}
+
+		$this->plugin_url = untrailingslashit( plugins_url( '/', dirname( __DIR__ ) . '/gateway-qpay.php' ) );
+
+		return $this->plugin_url;
 	} // End plugin_url()
 
     /**
@@ -169,19 +173,18 @@ class WC_Gateway_Qpay extends WC_Payment_Gateway {
      * @since 1.0.0
      */
 	function is_valid_for_use() {
-		global $woocommerce;
+		if ( 'yes' !== $this->get_option( 'enabled' ) ) {
+			return false;
+		}
 
-		$is_available = false;
+		if ( '' === (string) $this->get_option( 'gateway_id' ) || '' === (string) $this->get_option( 'secret_key' ) ) {
+			return false;
+		}
 
-        $user_currency = get_option( 'woocommerce_currency' );
+		$currency = function_exists( 'get_woocommerce_currency' ) ? get_woocommerce_currency() : (string) get_option( 'woocommerce_currency' );
 
-        $is_available_currency = in_array( $user_currency, $this->available_currencies );
-
-		if ( $this->enabled == 'yes' && $this->settings['gateway_id'] != '' && $this->settings['secret_key'] != '' )
-			$is_available = true;
-
-        return $is_available;
-
+		// Currency was calculated before and then ignored, so a non-QAR store still offered Qpay.
+		return in_array( $currency, $this->available_currencies, true );
 	} // End is_valid_for_use()
 
 	/**
@@ -610,49 +613,157 @@ class WC_Gateway_Qpay extends WC_Payment_Gateway {
 	 */
 
 	function log ( $message, $close = false ) {
-	//	if ( ( $this->settings['testmode'] != 'yes' && ! is_admin() ) ) { return; }
-        error_log( $message );
-		static $fh = 0;
-		if( $close ) {
-            @fclose( $fh );
-        } else {
-            // If file doesn't exist, create it
-            if( !$fh ) {
-                $pathinfo = pathinfo( __FILE__ );
-                $dir = str_replace( '/classes', '/logs', $pathinfo['dirname'] );
-                $fh = @fopen( $dir .'/qpay.log', 'w' );
-            }
+		// $close used to close a file handle. WooCommerce's logger does not keep one.
+		unset( $close );
+		$this->protect_legacy_log_directory();
 
-            // If file was successfully created
-            if( $fh ) {
-                $line = $message ."\n";
+		if ( ! is_scalar( $message ) || '' === trim( (string) $message ) ) {
+			return;
+		}
 
-                fwrite( $fh, $line );
-            }
-        }
+		$message = (string) $message;
+
+		if ( is_string( $this->secret_key ) && strlen( $this->secret_key ) >= 8 ) {
+			$message = str_replace( $this->secret_key, '[redacted]', $message );
+		}
+
+		if ( function_exists( 'wc_get_logger' ) ) {
+			wc_get_logger()->debug( $message, array( 'source' => 'qpay-gateway' ) );
+			return;
+		}
+
+		error_log( $message ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
 	} // End log()
 
 	/**
-	/**
-	 * amounts_equal()
+	 * Compare two amounts, ignoring sub-cent differences.
 	 *
-	 * Checks to see whether the given amounts are equal using a proper floating
-	 * point comparison with an Epsilon which ensures that insignificant decimal
-	 * places are ignored in the comparison.
+	 * setup_constants() is never called, so the old PF_EPSILON constant is
+	 * undefined and this comparison raises an Error on PHP 8. One cent is close enough.
 	 *
-	 * eg. 100.00 is equal to 100.0001
-	 *
-	 * @author Jonathan Smit
-	 * @param $amount1 Float 1st amount for comparison
-	 * @param $amount2 Float 2nd amount for comparison
+	 * @param float|string $amount1 First amount.
+	 * @param float|string $amount2 Second amount.
+	 * @return bool
 	 * @since 1.0.0
 	 */
 	function amounts_equal ( $amount1, $amount2 ) {
-		if( abs( floatval( $amount1 ) - floatval( $amount2 ) ) > PF_EPSILON ) {
-			return( false );
-		} else {
-			return( true );
-		}
+		return abs( (float) $amount1 - (float) $amount2 ) <= 0.01;
 	} // End amounts_equal()
+
+	/**
+	 * Block web access to a legacy logs directory inside the plugin, if one exists.
+	 *
+	 * Older versions wrote logs/qpay.log next to the plugin, where the web server
+	 * could serve it. New messages go to the WooCommerce log instead.
+	 *
+	 * @return void
+	 */
+	public function protect_legacy_log_directory() {
+		$dir = dirname( __DIR__ ) . '/logs';
+		if ( ! is_dir( $dir ) || ! is_writable( $dir ) ) {
+			return;
+		}
+
+		$htaccess = $dir . '/.htaccess';
+		if ( ! file_exists( $htaccess ) ) {
+			$rules  = "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n";
+			$rules .= "<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n";
+			file_put_contents( $htaccess, $rules );
+		}
+
+		$index = $dir . '/index.html';
+		if ( ! file_exists( $index ) ) {
+			file_put_contents( $index, '' );
+		}
+	}
+
+	/**
+	 * Explain why Qpay turned itself off.
+	 *
+	 * @return void
+	 */
+	public function unsupported_currency_notice() {
+		static $shown = false;
+
+		if ( $shown || ! current_user_can( 'manage_woocommerce' ) ) {
+			return;
+		}
+
+		$shown    = true;
+		$currency = function_exists( 'get_woocommerce_currency' ) ? get_woocommerce_currency() : (string) get_option( 'woocommerce_currency' );
+
+		if ( in_array( $currency, $this->available_currencies, true ) ) {
+			return;
+		}
+
+		echo '<div class="notice notice-warning"><p>';
+		echo esc_html(
+			sprintf(
+				/* translators: 1: store currency code, 2: comma-separated supported codes. */
+				__( 'Qpay is unavailable because the store currency is %1$s. Supported currencies: %2$s.', 'woocommerce-gateway-qpay' ),
+				$currency,
+				implode( ', ', $this->available_currencies )
+			)
+		);
+		echo '</p></div>';
+	}
+
+	/**
+	 * Countries this gateway is offered in.
+	 *
+	 * Declared so PHP 8.2 does not warn about dynamic properties.
+	 *
+	 * @var string[]
+	 */
+	public $available_countries = array( 'QA' );
+
+	/**
+	 * Currencies Qpay can charge.
+	 *
+	 * @var string[]
+	 */
+	public $available_currencies = array( 'QAR' );
+
+	/**
+	 * Merchant gateway ID.
+	 *
+	 * @var string
+	 */
+	public $gateway_id = '';
+
+	/**
+	 * Merchant secret key.
+	 *
+	 * @var string
+	 */
+	public $secret_key = '';
+
+	/**
+	 * Qpay endpoint for the current mode.
+	 *
+	 * @var string
+	 */
+	public $url = '';
+
+	/**
+	 * Customer return URL.
+	 *
+	 * @var string
+	 */
+	public $response_url = '';
+
+	/**
+	 * Fields posted to Qpay for the current order.
+	 *
+	 * @var array
+	 */
+	public $data_to_send = array();
+
+	/**
+	 * Cached plugin base URL. Read by plugin_url().
+	 *
+	 * @var string|null
+	 */
+	public $plugin_url = null;
 
 } // End Class
